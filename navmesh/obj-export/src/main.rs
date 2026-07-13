@@ -11,8 +11,9 @@ use oxide_bvh::{Bvh, BvhInstance, BvhTemplate};
 use regex::Regex;
 use std::{
     collections::{HashMap, HashSet},
-    fmt::Write,
+    fmt::{Display, Write},
     fs::File,
+    iter,
     num::NonZero,
     path::PathBuf,
 };
@@ -23,13 +24,21 @@ use crate::asset_cache::AssetCache;
 mod asset_cache;
 
 #[derive(ValueEnum, Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[value(rename_all = "kebab-case")]
 enum Mode {
     /// Parses collision data from a .adr file
     Adr,
     /// Parses collision data from a .gzne file
     #[default]
     Gzne,
+}
+
+impl Display for Mode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Mode::Adr => write!(f, "adr"),
+            Mode::Gzne => write!(f, "gzne"),
+        }
+    }
 }
 
 /// Contains program arguments parsed from the command line
@@ -40,9 +49,9 @@ struct Cli {
     #[arg(short, long, value_name = "DIR")]
     path: PathBuf,
 
-    /// Type of asset to create
-    #[arg(short, long, value_name = "ZONE")]
-    mode: String,
+    /// Type of asset to read
+    #[arg(short, long, value_name = "MODE", default_value_t)]
+    mode: Mode,
 
     /// Name of the asset (without the extension)
     #[arg(short, long, value_name = "ASSET")]
@@ -450,6 +459,58 @@ async fn build_gcnk_mesh(
     .await;
 }
 
+async fn build_adr_mesh(
+    args: &Cli,
+    global_vertices: &mut Vec<[f32; 3]>,
+    global_bvhs: &mut Vec<BvhInstance>,
+    bvh_cache: &mut HashMap<String, (u32, BvhTemplate)>,
+    vertex_kd_tree: &mut VertexKdTree,
+    index_obj: &mut String,
+) {
+    let asset_cache = AssetCache::new(&args.path, &["adr", "cdt"])
+        .await
+        .expect("Failed to build asset cache");
+
+    let (adrs, errors) = asset_cache
+        .deserialize::<Adr>(iter::once(format!("{}.adr", args.asset).as_str()))
+        .await;
+    for (asset_name, error) in errors.into_iter() {
+        eprintln!("Failed to deserialize ADR {asset_name}: {error:?}");
+    }
+
+    if adrs.is_empty() {
+        panic!("No ADRs match {}", args.asset);
+    }
+
+    let adr_to_cdts = map_to_cdt(&adrs);
+    let cdt_names = unique_cdts(&adr_to_cdts);
+    let (cdts, errors) = asset_cache
+        .deserialize::<Cdt>(cdt_names.iter().copied())
+        .await;
+    for (asset_name, error) in errors.into_iter() {
+        eprintln!(
+            "Failed to deserialize CDT {asset_name} when building navmesh for {}: {error:?}",
+            args.asset
+        );
+    }
+
+    for (cdt_name, cdt) in cdts.iter() {
+        process_cdt(
+            cdt_name.to_owned(),
+            cdt,
+            [0.0; 3],
+            [0.0; 3],
+            1.0,
+            args.merge_radius,
+            global_vertices,
+            global_bvhs,
+            bvh_cache,
+            vertex_kd_tree,
+            index_obj,
+        );
+    }
+}
+
 #[tokio::main]
 async fn main() {
     let args = Cli::parse();
@@ -460,15 +521,30 @@ async fn main() {
     let mut vertex_kd_tree: VertexKdTree = KdTree::new();
     let mut index_obj = String::new();
 
-    build_gcnk_mesh(
-        &args,
-        &mut global_vertices,
-        &mut global_bvhs,
-        &mut bvh_cache,
-        &mut vertex_kd_tree,
-        &mut index_obj,
-    )
-    .await;
+    match args.mode {
+        Mode::Adr => {
+            build_adr_mesh(
+                &args,
+                &mut global_vertices,
+                &mut global_bvhs,
+                &mut bvh_cache,
+                &mut vertex_kd_tree,
+                &mut index_obj,
+            )
+            .await
+        }
+        Mode::Gzne => {
+            build_gcnk_mesh(
+                &args,
+                &mut global_vertices,
+                &mut global_bvhs,
+                &mut bvh_cache,
+                &mut vertex_kd_tree,
+                &mut index_obj,
+            )
+            .await
+        }
+    }
 
     let mut combined_obj = String::new();
     for vertex in global_vertices.iter() {

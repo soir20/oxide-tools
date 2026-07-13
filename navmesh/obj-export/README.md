@@ -9,7 +9,13 @@ Usage: navmesh-obj-export [OPTIONS] --path <DIR> --zone <ZONE> --merge-radius <R
 
 Options:
   -p, --path <DIR>             Path to assets directory
-  -z, --zone <ZONE>            Name of the zone asset (without the .gzne extension)
+  -m, --mode <MODE>
+          Type of asset to read
+
+          Possible values:
+          - adr:  Parses collision data from a .adr file
+          - gzne: Parses collision data from a .gzne file
+  -a, --asset <ASSET>          Name of the asset (without the extension)
   -r, --merge-radius <RADIUS>  Radius in which to merge vertices
   -o, --output <FILE>          Path to output file. If unspecified, prints to stdout
       --bvh <BVH_FILE>         Path to bounding volume hierarchy output file. If unspecified, does not construct BVH
@@ -19,7 +25,7 @@ Options:
 
 For example,
 ```shell
-$ cargo run --release -- -p C:/path/to/packed/assets -z Combat_Umbara_South_01 -r 0.01 -o umbara.obj --bvh umbara-bvh.gz
+$ cargo run --release -- -p C:/path/to/packed/assets -a Combat_Umbara_South_01 -r 0.01 -o umbara.obj --bvh umbara-bvh.gz
 ```
 will generate a .obj file for the `Combat_Umbara_South_01` zone and output to umbara.obj, combining points within ~0.01 of each other.
 
