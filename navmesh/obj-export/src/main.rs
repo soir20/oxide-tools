@@ -3,7 +3,7 @@ use asset_serialize::{
     cdt::Cdt,
     gcnk::Gcnk,
 };
-use clap::Parser;
+use clap::{Parser, ValueEnum};
 use flate2::{Compression, write::GzEncoder};
 use glam::{EulerRot, Quat, Vec3A};
 use kiddo::{SquaredEuclidean, float::kdtree::KdTree};
@@ -22,6 +22,16 @@ use crate::asset_cache::AssetCache;
 
 mod asset_cache;
 
+#[derive(ValueEnum, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[value(rename_all = "kebab-case")]
+enum Mode {
+    /// Parses collision data from a .adr file
+    Adr,
+    /// Parses collision data from a .gzne file
+    #[default]
+    Gzne,
+}
+
 /// Contains program arguments parsed from the command line
 #[derive(Parser)]
 #[clap(author, version, about)]
@@ -30,9 +40,13 @@ struct Cli {
     #[arg(short, long, value_name = "DIR")]
     path: PathBuf,
 
-    /// Name of the zone asset (without the .gzne extension)
+    /// Type of asset to create
     #[arg(short, long, value_name = "ZONE")]
-    zone: String,
+    mode: String,
+
+    /// Name of the asset (without the extension)
+    #[arg(short, long, value_name = "ASSET")]
+    asset: String,
 
     /// Radius in which to merge vertices
     #[arg(short = 'r', long, value_name = "RADIUS")]
@@ -231,6 +245,75 @@ fn unique_cdts(adr_to_cdts: &HashMap<String, Vec<String>>) -> HashSet<&str> {
         .collect()
 }
 
+fn process_cdt(
+    cdt_name: &String,
+    cdt: &Cdt,
+    pos: [f32; 3],
+    rot: [f32; 3],
+    scale: f32,
+    merge_radius: f32,
+    global_vertices: &mut Vec<[f32; 3]>,
+    global_bvhs: &mut Vec<BvhInstance>,
+    bvh_cache: &mut HashMap<String, (u32, BvhTemplate)>,
+    vertex_kd_tree: &mut VertexKdTree,
+    obj: &mut String,
+) {
+    for entry in cdt.entries.iter() {
+        let local_to_global_indices = add_vertices(
+            entry.vertices.iter().map(|vertex| {
+                let rotation = Quat::from_euler(EulerRot::YXZ, rot[0], rot[1], rot[2]);
+                let vertex = rotation * (Vec3A::new(vertex[0], vertex[1], vertex[2]) * scale);
+                [vertex[0] + pos[0], vertex[1] + pos[1], vertex[2] + pos[2]]
+            }),
+            global_vertices,
+            vertex_kd_tree,
+            merge_radius,
+        );
+
+        for local_triangle in entry.triangles.iter() {
+            let global_triangle = [
+                vertex_index(&local_to_global_indices, local_triangle, 0),
+                vertex_index(&local_to_global_indices, local_triangle, 1),
+                vertex_index(&local_to_global_indices, local_triangle, 2),
+            ];
+
+            writeln!(
+                obj,
+                "f {} {} {}",
+                global_triangle[0], global_triangle[1], global_triangle[2]
+            )
+            .expect("Failed to write object triangle");
+        }
+
+        let next_bvh_id = bvh_cache
+            .len()
+            .try_into()
+            .expect("Unable to convert usize to u32");
+        let bvh_id = bvh_cache
+            .entry(cdt_name.clone())
+            .or_insert_with(|| {
+                (
+                    next_bvh_id,
+                    BvhTemplate::new(entry.vertices.clone(), entry.triangles.clone()),
+                )
+            })
+            .0;
+        global_bvhs.push(BvhInstance::new(
+            bvh_id,
+            pos,
+            rot,
+            scale,
+            entry.triangles.iter().map(|triangle| {
+                [
+                    global_vertices[local_to_global_indices[usize::from(triangle[0])]],
+                    global_vertices[local_to_global_indices[usize::from(triangle[1])]],
+                    global_vertices[local_to_global_indices[usize::from(triangle[2])]],
+                ]
+            }),
+        ));
+    }
+}
+
 async fn build_objects(
     chunks: &[(String, Gcnk)],
     adr_to_cdts: &HashMap<String, Vec<String>>,
@@ -271,77 +354,19 @@ async fn build_objects(
                 .expect("Failed to write object group");
 
                 for (cdt_name, cdt) in cdts {
-                    for entry in cdt.entries.iter() {
-                        let local_to_global_indices = add_vertices(
-                            entry.vertices.iter().map(|vertex| {
-                                let rotation = Quat::from_euler(
-                                    EulerRot::YXZ,
-                                    runtime_obj.rot[0],
-                                    runtime_obj.rot[1],
-                                    runtime_obj.rot[2],
-                                );
-                                let vertex = rotation
-                                    * (Vec3A::new(vertex[0], vertex[1], vertex[2])
-                                        * runtime_obj.scale);
-                                [
-                                    vertex[0] + runtime_obj.pos[0],
-                                    vertex[1] + runtime_obj.pos[1],
-                                    vertex[2] + runtime_obj.pos[2],
-                                ]
-                            }),
-                            global_vertices,
-                            vertex_kd_tree,
-                            merge_radius,
-                        );
-
-                        for local_triangle in entry.triangles.iter() {
-                            let global_triangle = [
-                                vertex_index(&local_to_global_indices, local_triangle, 0),
-                                vertex_index(&local_to_global_indices, local_triangle, 1),
-                                vertex_index(&local_to_global_indices, local_triangle, 2),
-                            ];
-
-                            writeln!(
-                                obj,
-                                "f {} {} {}",
-                                global_triangle[0], global_triangle[1], global_triangle[2]
-                            )
-                            .expect("Failed to write object triangle");
-                        }
-
-                        let next_bvh_id = bvh_cache
-                            .len()
-                            .try_into()
-                            .expect("Unable to convert usize to u32");
-                        let bvh_id = bvh_cache
-                            .entry(cdt_name.clone())
-                            .or_insert_with(|| {
-                                (
-                                    next_bvh_id,
-                                    BvhTemplate::new(
-                                        entry.vertices.clone(),
-                                        entry.triangles.clone(),
-                                    ),
-                                )
-                            })
-                            .0;
-                        global_bvhs.push(BvhInstance::new(
-                            bvh_id,
-                            [runtime_obj.pos[0], runtime_obj.pos[1], runtime_obj.pos[2]],
-                            [runtime_obj.rot[0], runtime_obj.rot[1], runtime_obj.rot[2]],
-                            runtime_obj.scale,
-                            entry.triangles.iter().map(|triangle| {
-                                [
-                                    global_vertices
-                                        [local_to_global_indices[usize::from(triangle[0])]],
-                                    global_vertices
-                                        [local_to_global_indices[usize::from(triangle[1])]],
-                                    global_vertices
-                                        [local_to_global_indices[usize::from(triangle[2])]],
-                                ]
-                            }),
-                        ));
-                    }
+                    process_cdt(
+                        cdt_name,
+                        cdt,
+                        [runtime_obj.pos[0], runtime_obj.pos[1], runtime_obj.pos[2]],
+                        [runtime_obj.rot[0], runtime_obj.rot[1], runtime_obj.rot[2]],
+                        runtime_obj.scale,
+                        merge_radius,
+                        global_vertices,
+                        global_bvhs,
+                        bvh_cache,
+                        vertex_kd_tree,
+                        obj,
+                    );
                 }
             }
         }
@@ -352,32 +377,32 @@ async fn build_objects(
 async fn main() {
     let args = Cli::parse();
 
+    let mut global_vertices: Vec<[f32; 3]> = Vec::new();
+    let mut global_bvhs: Vec<BvhInstance> = Vec::new();
+    let mut bvh_cache: HashMap<String, (u32, BvhTemplate)> = HashMap::new();
+    let mut vertex_kd_tree: VertexKdTree = KdTree::new();
+
     let asset_cache = AssetCache::new(&args.path, &["adr", "cdt", "gcnk"])
         .await
         .expect("Failed to build asset cache");
 
     let re =
-        Regex::new(&format!("^{}_-?\\d+_-?\\d+\\.gcnk$", args.zone)).expect("Invalid chunk regex");
+        Regex::new(&format!("^{}_-?\\d+_-?\\d+\\.gcnk$", args.asset)).expect("Invalid chunk regex");
     let gcnk_names = asset_cache
-        .filter(&args.zone, |asset_name| re.is_match(asset_name))
+        .filter(&args.asset, |asset_name| re.is_match(asset_name))
         .into_iter();
     let (chunks, errors) = asset_cache.deserialize::<Gcnk>(gcnk_names).await;
     for (asset_name, error) in errors.into_iter() {
         eprintln!(
             "Failed to deserialize GCNK {asset_name} when building navmesh for {}: {error:?}",
-            args.zone
+            args.asset
         );
     }
 
     if chunks.is_empty() {
-        eprintln!("No chunks match {}", args.zone);
+        eprintln!("No chunks match {}", args.asset);
         return;
     }
-
-    let mut global_vertices: Vec<[f32; 3]> = Vec::new();
-    let mut global_bvhs: Vec<BvhInstance> = Vec::new();
-    let mut bvh_cache: HashMap<String, (u32, BvhTemplate)> = HashMap::new();
-    let mut vertex_kd_tree: VertexKdTree = KdTree::new();
 
     let mut index_obj = String::new();
     build_terrain(
@@ -398,7 +423,7 @@ async fn main() {
     for (asset_name, error) in errors.into_iter() {
         eprintln!(
             "Failed to deserialize ADR {asset_name} when building navmesh for {}: {error:?}",
-            args.zone
+            args.asset
         );
     }
 
@@ -410,7 +435,7 @@ async fn main() {
     for (asset_name, error) in errors.into_iter() {
         eprintln!(
             "Failed to deserialize CDT {asset_name} when building navmesh for {}: {error:?}",
-            args.zone
+            args.asset
         );
     }
 
