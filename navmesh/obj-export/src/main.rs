@@ -246,7 +246,7 @@ fn unique_cdts(adr_to_cdts: &HashMap<String, Vec<String>>) -> HashSet<&str> {
 }
 
 fn process_cdt(
-    cdt_name: &String,
+    cdt_name: String,
     cdt: &Cdt,
     pos: [f32; 3],
     rot: [f32; 3],
@@ -355,7 +355,7 @@ async fn build_objects(
 
                 for (cdt_name, cdt) in cdts {
                     process_cdt(
-                        cdt_name,
+                        cdt_name.to_owned(),
                         cdt,
                         [runtime_obj.pos[0], runtime_obj.pos[1], runtime_obj.pos[2]],
                         [runtime_obj.rot[0], runtime_obj.rot[1], runtime_obj.rot[2]],
@@ -373,15 +373,14 @@ async fn build_objects(
     }
 }
 
-#[tokio::main]
-async fn main() {
-    let args = Cli::parse();
-
-    let mut global_vertices: Vec<[f32; 3]> = Vec::new();
-    let mut global_bvhs: Vec<BvhInstance> = Vec::new();
-    let mut bvh_cache: HashMap<String, (u32, BvhTemplate)> = HashMap::new();
-    let mut vertex_kd_tree: VertexKdTree = KdTree::new();
-
+async fn build_gcnk_mesh(
+    args: &Cli,
+    global_vertices: &mut Vec<[f32; 3]>,
+    global_bvhs: &mut Vec<BvhInstance>,
+    bvh_cache: &mut HashMap<String, (u32, BvhTemplate)>,
+    vertex_kd_tree: &mut VertexKdTree,
+    index_obj: &mut String,
+) {
     let asset_cache = AssetCache::new(&args.path, &["adr", "cdt", "gcnk"])
         .await
         .expect("Failed to build asset cache");
@@ -400,19 +399,17 @@ async fn main() {
     }
 
     if chunks.is_empty() {
-        eprintln!("No chunks match {}", args.asset);
-        return;
+        panic!("No chunks match {}", args.asset);
     }
 
-    let mut index_obj = String::new();
     build_terrain(
         &chunks,
         args.merge_radius,
-        &mut global_vertices,
-        &mut global_bvhs,
-        &mut bvh_cache,
-        &mut vertex_kd_tree,
-        &mut index_obj,
+        global_vertices,
+        global_bvhs,
+        bvh_cache,
+        vertex_kd_tree,
+        index_obj,
     )
     .await;
 
@@ -444,6 +441,27 @@ async fn main() {
         &adr_to_cdts,
         &cdts.into_iter().collect(),
         args.merge_radius,
+        global_vertices,
+        global_bvhs,
+        bvh_cache,
+        vertex_kd_tree,
+        index_obj,
+    )
+    .await;
+}
+
+#[tokio::main]
+async fn main() {
+    let args = Cli::parse();
+
+    let mut global_vertices: Vec<[f32; 3]> = Vec::new();
+    let mut global_bvhs: Vec<BvhInstance> = Vec::new();
+    let mut bvh_cache: HashMap<String, (u32, BvhTemplate)> = HashMap::new();
+    let mut vertex_kd_tree: VertexKdTree = KdTree::new();
+    let mut index_obj = String::new();
+
+    build_gcnk_mesh(
+        &args,
         &mut global_vertices,
         &mut global_bvhs,
         &mut bvh_cache,
