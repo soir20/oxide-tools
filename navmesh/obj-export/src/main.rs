@@ -4,10 +4,9 @@ use asset_serialize::{
     gcnk::Gcnk,
 };
 use clap::{Parser, ValueEnum};
-use flate2::{Compression, write::GzEncoder};
 use glam::{EulerRot, Quat, Vec3A};
 use kiddo::{SquaredEuclidean, float::kdtree::KdTree};
-use oxide_bvh::{Bvh, BvhInstance, BvhTemplate};
+use oxide_bvh::{Bvh, BvhInstance, BvhTemplate, write_bvh};
 use regex::Regex;
 use std::{
     collections::{HashMap, HashSet},
@@ -161,22 +160,22 @@ async fn build_terrain(
                 .expect("Batch vertex end is out of bounds of usize");
             let batch_vertices = &chunk_to_global_indices[batch_vertex_start..batch_vertex_end];
 
-            for triangle in batch_indices.chunks(3).map(|triangle_indices| {
+            let triangles = batch_indices
+                .chunks(3)
+                .map(|triangle| [triangle[2], triangle[1], triangle[0]]);
+
+            for triangle in triangles.clone().map(|triangle_indices| {
                 [
-                    vertex_index(batch_vertices, triangle_indices, 0),
-                    vertex_index(batch_vertices, triangle_indices, 1),
-                    vertex_index(batch_vertices, triangle_indices, 2),
+                    vertex_index(batch_vertices, &triangle_indices, 0),
+                    vertex_index(batch_vertices, &triangle_indices, 1),
+                    vertex_index(batch_vertices, &triangle_indices, 2),
                 ]
             }) {
                 writeln!(obj, "f {} {} {}", triangle[0], triangle[1], triangle[2])
                     .expect("Failed to write terrain triangle");
             }
 
-            chunk_triangles.extend(
-                batch_indices
-                    .chunks(3)
-                    .map(|triangle| [triangle[0], triangle[1], triangle[2]]),
-            );
+            chunk_triangles.extend(triangles);
         }
 
         let chunk_vertices: Vec<[f32; 3]> = asset
@@ -279,11 +278,15 @@ fn process_cdt(
             merge_radius,
         );
 
-        for local_triangle in entry.triangles.iter() {
+        let local_triangles = entry
+            .triangles
+            .iter()
+            .map(|triangle| [triangle[2], triangle[1], triangle[0]]);
+        for local_triangle in local_triangles.clone() {
             let global_triangle = [
-                vertex_index(&local_to_global_indices, local_triangle, 0),
-                vertex_index(&local_to_global_indices, local_triangle, 1),
-                vertex_index(&local_to_global_indices, local_triangle, 2),
+                vertex_index(&local_to_global_indices, &local_triangle, 0),
+                vertex_index(&local_to_global_indices, &local_triangle, 1),
+                vertex_index(&local_to_global_indices, &local_triangle, 2),
             ];
 
             writeln!(
@@ -303,7 +306,7 @@ fn process_cdt(
             .or_insert_with(|| {
                 (
                     next_bvh_id,
-                    BvhTemplate::new(entry.vertices.clone(), entry.triangles.clone()),
+                    BvhTemplate::new(entry.vertices.clone(), local_triangles.clone().collect()),
                 )
             })
             .0;
@@ -312,7 +315,7 @@ fn process_cdt(
             pos,
             rot,
             scale,
-            entry.triangles.iter().map(|triangle| {
+            local_triangles.map(|triangle| {
                 [
                     global_vertices[local_to_global_indices[usize::from(triangle[0])]],
                     global_vertices[local_to_global_indices[usize::from(triangle[1])]],
@@ -570,13 +573,7 @@ async fn main() {
                 .collect(),
             global_bvhs,
         );
-        let file = File::create(bvh_path).expect("Unable to create BVH output file");
-        let serialized_bvh: Vec<u8> = pot::to_vec(&bvh).expect("Unable to serialize BVH");
-        let mut encoder = GzEncoder::new(file, Compression::best());
-        std::io::Write::write_all(&mut encoder, &serialized_bvh)
-            .expect("Unable to write to BVH output file");
-        encoder
-            .finish()
-            .expect("Unable to write end of stream to BVH output file");
+        let mut file = File::create(bvh_path).expect("Unable to create BVH output file");
+        write_bvh(&mut file, &bvh).expect("Unable to write BVH to output file");
     }
 }
