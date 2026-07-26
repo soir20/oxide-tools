@@ -11,8 +11,9 @@ edition = "2024"
 asset_serialize = { git = "https://github.com/soir20/oxide", rev = "485c721254b005f258c952ba9ef74f0dbaab8723" }
 clap = { version = "4.6.0", features = ["derive"] }
 glam = "0.32.1"
+indexmap = "2.14.0"
 kiddo = "5.3.0"
-oxide_bvh = { git = "https://github.com/soir20/oxide", rev = "485c721254b005f258c952ba9ef74f0dbaab8723" }
+oxide_bvh = { git = "https://github.com/soir20/oxide", rev = "627b4980a0b825a6c6a6cc7232022ccb5c28b0e7" }
 regex = "1.12.3"
 serde = "1.0.228"
 tokio = { version = "1.50.0", features = ["fs", "io-util", "macros", "rt", "rt-multi-thread"] }

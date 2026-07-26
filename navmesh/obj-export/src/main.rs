@@ -5,6 +5,7 @@ use asset_serialize::{
 };
 use clap::{Parser, ValueEnum};
 use glam::{EulerRot, Quat, Vec3A};
+use indexmap::IndexMap;
 use kiddo::{SquaredEuclidean, float::kdtree::KdTree};
 use oxide_bvh::{Bvh, BvhInstance, BvhTemplate, write_bvh};
 use regex::Regex;
@@ -118,7 +119,7 @@ async fn build_terrain(
     merge_radius: f32,
     global_vertices: &mut Vec<[f32; 3]>,
     global_bvhs: &mut Vec<BvhInstance>,
-    bvh_cache: &mut HashMap<String, (u32, BvhTemplate)>,
+    bvh_cache: &mut IndexMap<String, BvhTemplate>,
     vertex_kd_tree: &mut VertexKdTree,
     obj: &mut String,
 ) {
@@ -185,12 +186,9 @@ async fn build_terrain(
             .map(|vertex| vertex.pos)
             .collect();
         let bvh_name = format!("{asset_name}_{chunk_index}");
-        let bvh_id = bvh_cache
-            .len()
-            .try_into()
-            .expect("Unable to convert usize to u32");
+        let bvh_index = bvh_cache.len();
         global_bvhs.push(BvhInstance::new(
-            bvh_id,
+            bvh_index,
             [0.0; 3],
             [0.0; 3],
             1.0,
@@ -204,7 +202,7 @@ async fn build_terrain(
         ));
         bvh_cache.insert(
             bvh_name.clone(),
-            (bvh_id, BvhTemplate::new(chunk_vertices, chunk_triangles)),
+            BvhTemplate::new(chunk_vertices, chunk_triangles),
         );
     }
 }
@@ -262,7 +260,7 @@ fn process_cdt(
     merge_radius: f32,
     global_vertices: &mut Vec<[f32; 3]>,
     global_bvhs: &mut Vec<BvhInstance>,
-    bvh_cache: &mut HashMap<String, (u32, BvhTemplate)>,
+    bvh_cache: &mut IndexMap<String, BvhTemplate>,
     vertex_kd_tree: &mut VertexKdTree,
     obj: &mut String,
 ) {
@@ -297,21 +295,12 @@ fn process_cdt(
             .expect("Failed to write object triangle");
         }
 
-        let next_bvh_id = bvh_cache
-            .len()
-            .try_into()
-            .expect("Unable to convert usize to u32");
-        let bvh_id = bvh_cache
-            .entry(cdt_name.clone())
-            .or_insert_with(|| {
-                (
-                    next_bvh_id,
-                    BvhTemplate::new(entry.vertices.clone(), local_triangles.clone().collect()),
-                )
-            })
-            .0;
+        let bvh_index = bvh_cache.len();
+        bvh_cache.entry(cdt_name.clone()).or_insert_with(|| {
+            BvhTemplate::new(entry.vertices.clone(), local_triangles.clone().collect())
+        });
         global_bvhs.push(BvhInstance::new(
-            bvh_id,
+            bvh_index,
             pos,
             rot,
             scale,
@@ -333,7 +322,7 @@ async fn build_objects(
     merge_radius: f32,
     global_vertices: &mut Vec<[f32; 3]>,
     global_bvhs: &mut Vec<BvhInstance>,
-    bvh_cache: &mut HashMap<String, (u32, BvhTemplate)>,
+    bvh_cache: &mut IndexMap<String, BvhTemplate>,
     vertex_kd_tree: &mut VertexKdTree,
     obj: &mut String,
 ) {
@@ -389,7 +378,7 @@ async fn build_gcnk_mesh(
     args: &Cli,
     global_vertices: &mut Vec<[f32; 3]>,
     global_bvhs: &mut Vec<BvhInstance>,
-    bvh_cache: &mut HashMap<String, (u32, BvhTemplate)>,
+    bvh_cache: &mut IndexMap<String, BvhTemplate>,
     vertex_kd_tree: &mut VertexKdTree,
     index_obj: &mut String,
 ) {
@@ -466,7 +455,7 @@ async fn build_adr_mesh(
     args: &Cli,
     global_vertices: &mut Vec<[f32; 3]>,
     global_bvhs: &mut Vec<BvhInstance>,
-    bvh_cache: &mut HashMap<String, (u32, BvhTemplate)>,
+    bvh_cache: &mut IndexMap<String, BvhTemplate>,
     vertex_kd_tree: &mut VertexKdTree,
     index_obj: &mut String,
 ) {
@@ -520,7 +509,7 @@ async fn main() {
 
     let mut global_vertices: Vec<[f32; 3]> = Vec::new();
     let mut global_bvhs: Vec<BvhInstance> = Vec::new();
-    let mut bvh_cache: HashMap<String, (u32, BvhTemplate)> = HashMap::new();
+    let mut bvh_cache: IndexMap<String, BvhTemplate> = IndexMap::new();
     let mut vertex_kd_tree: VertexKdTree = KdTree::new();
     let mut index_obj = String::new();
 
@@ -566,13 +555,7 @@ async fn main() {
     }
 
     if let Some(bvh_path) = args.bvh {
-        let bvh = Bvh::new(
-            bvh_cache
-                .into_iter()
-                .map(|(_, (index, bvh))| (index, bvh))
-                .collect(),
-            global_bvhs,
-        );
+        let bvh = Bvh::new(bvh_cache.into_values().collect(), global_bvhs);
         let mut file = File::create(bvh_path).expect("Unable to create BVH output file");
         write_bvh(&mut file, &bvh).expect("Unable to write BVH to output file");
     }
