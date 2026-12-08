@@ -19,6 +19,8 @@ Options:
   -r, --merge-radius <RADIUS>  Radius in which to merge vertices
   -o, --output <FILE>          Path to output file. If unspecified, prints to stdout
       --bvh <BVH_FILE>         Path to bounding volume hierarchy output file. If unspecified, does not construct BVH
+      --exclude-collision-type <TYPE>
+          Collision types (the base type in a CDT's header) to leave out of the output. Repeat for multiple types
   -h, --help                   Print help
   -V, --version                Print version
 ```
