@@ -68,9 +68,13 @@ struct Cli {
     /// Path to bounding volume hierarchy output file (gzipped). If unspecified, does not construct BVH
     #[arg(long, value_name = "BVH_FILE")]
     bvh: Option<PathBuf>,
+
+    /// Collision types (the base type in a CDT's header) to leave out of the output. Repeat for multiple types
+    #[arg(long, value_name = "TYPE")]
+    exclude_collision_type: Vec<u32>,
 }
 
-type VertexKdTree = KdTree<f32, usize, 3, 2048, u32>;
+type VertexKdTree = KdTree<f32, usize, 3, 16384, u32>;
 
 fn vertex_index(
     local_to_global_indices: &[usize],
@@ -176,7 +180,11 @@ async fn build_terrain(
                     .expect("Failed to write terrain triangle");
             }
 
-            chunk_triangles.extend(triangles);
+            // The triangles' indices count from the batch's first vertex; the chunk's BVH counts from the chunk's
+            let batch_offset = u16::try_from(batch_vertex_start)
+                .expect("Batch vertex start does not fit in a chunk index");
+            chunk_triangles
+                .extend(triangles.map(|triangle| triangle.map(|index| index + batch_offset)));
         }
 
         let chunk_vertices: Vec<[f32; 3]> = asset
@@ -319,6 +327,7 @@ async fn build_objects(
     chunks: &[(String, Gcnk)],
     adr_to_cdts: &HashMap<String, Vec<String>>,
     cdts: &HashMap<String, Cdt>,
+    excluded_collision_types: &[u32],
     merge_radius: f32,
     global_vertices: &mut Vec<[f32; 3]>,
     global_bvhs: &mut Vec<BvhInstance>,
@@ -339,13 +348,20 @@ async fn build_objects(
                     continue;
                 };
 
-                let cdts = cdt_names.iter().filter_map(|cdt_name| {
-                    let cdt = cdts.get(cdt_name).map(|cdt| (cdt_name, cdt));
-                    if cdt.is_none() {
-                        eprintln!("Failed to find CDT {}", cdt_name);
-                    }
-                    cdt
-                });
+                let cdts = cdt_names
+                    .iter()
+                    .filter_map(|cdt_name| {
+                        let cdt = cdts.get(cdt_name).map(|cdt| (cdt_name, cdt));
+                        if cdt.is_none() {
+                            eprintln!("Failed to find CDT {}", cdt_name);
+                        }
+                        cdt
+                    })
+                    .filter(|(_, cdt)| !excluded_collision_types.contains(&cdt.collision_type))
+                    .collect::<Vec<_>>();
+                if cdts.is_empty() {
+                    continue;
+                }
 
                 writeln!(
                     obj,
@@ -441,6 +457,7 @@ async fn build_gcnk_mesh(
         &chunks,
         &adr_to_cdts,
         &cdts.into_iter().collect(),
+        &args.exclude_collision_type,
         args.merge_radius,
         global_vertices,
         global_bvhs,
